@@ -1594,7 +1594,7 @@ function openCharEdit(id) {
   $('cePrompt').value = cePrompts[cePromptIdx].body || '';
   renderPromptTabs();
   ceModels = (c && Array.isArray(c.models))
-    ? c.models.map(m => ({ label: m.label, model: m.model, epIdx: m.epIdx | 0, promptIdx: m.promptIdx | 0 }))
+    ? c.models.map(m => ({ label: m.label, model: m.model, epIdx: m.epIdx | 0, promptIdx: m.promptIdx | 0, search: m.search || '' }))
     : [];
   while (ceModels.length < MODEL_SLOTS) {
     ceModels.push({ label: 'モデル' + (ceModels.length + 1), model: '', epIdx: 0, promptIdx: 0 });
@@ -1650,6 +1650,10 @@ function renderCeModels() {
         '<label>モデル名</label><input class="m-model" placeholder="例: google/gemini-2.5-flash" autocomplete="off">' +
         '<label>接続先</label><select class="m-ep"></select>' +
         '<label>使うシスプロ</label><select class="m-prompt"></select>' +
+        '<label>ウェブ検索</label><select class="m-search">' +
+          '<option value="">オフ</option><option value="on">オン（必要なときだけ検索する）</option>' +
+        '</select>' +
+        '<p class="hint">OpenRouterとAnthropicの接続先だけで使える。検索するたびに別料金がかかる</p>' +
         '<button class="btn ghost m-use" type="button" style="margin-top:14px">この枠を使う</button>' +
       '</div>';
     const nameEl = wrap.querySelector('.ep-name');
@@ -1658,6 +1662,7 @@ function renderCeModels() {
     const mod = wrap.querySelector('.m-model');
     const selEp = wrap.querySelector('.m-ep');
     const selPr = wrap.querySelector('.m-prompt');
+    const selSr = wrap.querySelector('.m-search');
     const useBtn = wrap.querySelector('.m-use');
 
     const label = () => m.label || ('モデル' + (i + 1));
@@ -1674,6 +1679,7 @@ function renderCeModels() {
     selPr.innerHTML = cePrompts
       .map((p, j) => '<option value="' + j + '">' + esc(p.title || ('タブ' + (j + 1))) + '</option>').join('');
     selPr.value = String(m.promptIdx | 0);
+    selSr.value = m.search === 'on' ? 'on' : '';
     useBtn.style.display = (ceModelIdx === i) ? 'none' : '';
     paint();
 
@@ -1685,6 +1691,7 @@ function renderCeModels() {
     mod.addEventListener('input', () => { m.model = mod.value.trim(); paint(); });
     selEp.addEventListener('change', () => { m.epIdx = parseInt(selEp.value, 10) || 0; });
     selPr.addEventListener('change', () => { m.promptIdx = parseInt(selPr.value, 10) || 0; });
+    selSr.addEventListener('change', () => { m.search = selSr.value; });
     useBtn.addEventListener('click', () => {
       ceModelIdx = i;
       renderCeModels();
@@ -1869,7 +1876,8 @@ $('ceSave').addEventListener('click', async () => {
     greeting: $('ceGreeting').value.trim(),
     models: ceModels.map(m => ({
       label: m.label || '', model: m.model || '',
-      epIdx: m.epIdx | 0, promptIdx: m.promptIdx | 0
+      epIdx: m.epIdx | 0, promptIdx: m.promptIdx | 0,
+      search: m.search === 'on' ? 'on' : ''
     })),
     modelIdx: ceModelIdx,
     todoLevel: ceTodoSel,
@@ -2436,7 +2444,9 @@ function resolveApi(cArg) {
     model: (m && m.model) || '',
     apiKey: ep.apiKey || '',
     baseUrl: anth ? null : (ep.baseUrl || ''),
-    think: (c && c.thinkMode) || settings.thinking || ''
+    think: (c && c.thinkMode) || settings.thinking || '',
+    // 古い枠には無い。無ければオフ
+    search: !!(m && m.search === 'on')
   };
 }
 /* 思考deltaを<think>…</think>で包んで既存の折りたたみUIに流し込む小さな状態機械 */
@@ -2703,6 +2713,8 @@ async function callAPI(messages, onDelta, cArg, room) {
     }
     // think==='off' はAnthropicの既定と同じなので何も送らない(未対応モデルで400になるのを避ける)
     if (sys) body.system = sys;
+    // 検索はモデルが要ると判断したときだけ走る。1回の返答で使う回数は絞っておく
+    if (api.search) body.tools = [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }];
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
@@ -2743,6 +2755,9 @@ async function callAPI(messages, onDelta, cArg, room) {
     } else if (api.think === 'off') {
       body.reasoning = { enabled: false, exclude: true };
     }
+    // OpenRouterのサーバーツール。:online や plugins:[{id:'web'}] は非推奨になったのでこちらを使う。
+    // 他のOpenAI互換先は知らない型で400を返しうるので、枠でオンにしたときだけ送る
+    if (api.search) body.tools = [{ type: 'openrouter:web_search' }];
     const res = await fetch(base + '/chat/completions', {
       method: 'POST',
       headers: {
