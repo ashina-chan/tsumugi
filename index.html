@@ -361,8 +361,26 @@ input[type=range]{padding:0; height:32px; accent-color:var(--amber); background:
 #attachBar{display:none; align-items:center; gap:10px; padding:8px 12px;
   background:var(--panel); border-top:1px solid var(--line); flex-shrink:0;}
 #attachBar.show{display:flex;}
-#attachBar img{width:52px; height:52px; object-fit:cover; border-radius:10px; flex-shrink:0;}
+#attachThumbs{display:flex; gap:8px; overflow-x:auto; flex:1; min-width:0; padding-top:6px;
+  -webkit-overflow-scrolling:touch;}
+.att{position:relative; flex-shrink:0;}
+.att img{width:52px; height:52px; object-fit:cover; border-radius:10px; display:block;}
+.att button{position:absolute; top:-6px; right:-6px; width:22px; height:22px; border-radius:50%;
+  background:#1d1923; color:var(--text); border:1px solid var(--line); font-size:13px; line-height:1;
+  display:grid; place-items:center; padding:0;}
+#attachCount{font-size:11px; color:var(--muted); flex-shrink:0;}
 .bubble img.chat-img{max-width:100%; max-height:260px; border-radius:12px; display:block; margin:2px 0 6px;}
+/* 複数枚は2列に並べる。1枚のときは従来どおり */
+.chat-imgs{display:grid; grid-template-columns:1fr 1fr; gap:4px; margin:2px 0 6px;}
+.chat-imgs img.chat-img{width:100%; height:120px; object-fit:cover; margin:0;}
+.gen-note{display:block; font-size:12px; color:var(--muted); margin:4px 0;}
+/* 画像を大きく見る。長押しで写真に保存できるようにcalloutは殺さない */
+#imgView{position:fixed; inset:0; z-index:50; background:rgba(0,0,0,.9);
+  display:none; align-items:center; justify-content:center; padding:16px;}
+#imgView.show{display:flex;}
+#imgView img{max-width:100%; max-height:100%; border-radius:8px; -webkit-touch-callout:default;}
+#imgView .cap{position:absolute; left:0; right:0; bottom:calc(16px + env(safe-area-inset-bottom));
+  text-align:center; font-size:11px; color:rgba(255,255,255,.6); padding:0 20px;}
 
 /* ---------- chat room ---------- */
 #roomBar{display:none; gap:8px; overflow-x:auto; padding:8px 12px;
@@ -442,15 +460,16 @@ input[type=range]{padding:0; height:32px; accent-color:var(--amber); background:
 
 <div id="roomBar"></div>
 <div id="attachBar">
-  <img id="attachPrev" alt="">
-  <span style="flex:1;font-size:12px;color:var(--muted)">画像を添付中(送信時に一緒に送る)</span>
-  <button id="attachDel" class="act-chip">外す</button>
+  <div id="attachThumbs"></div>
+  <span id="attachCount"></span>
+  <button id="attachDel" class="act-chip">全部外す</button>
 </div>
+<div id="imgView"><img alt=""><div class="cap">長押しで保存 / タップで閉じる</div></div>
 <footer class="composer">
   <button class="icon-btn" id="btnAttach" aria-label="画像を添付">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
   </button>
-  <input type="file" id="attachFile" accept="image/*" style="display:none">
+  <input type="file" id="attachFile" accept="image/*" multiple style="display:none">
   <button class="icon-btn" id="btnThink" aria-label="思考の切り替え">
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V18h8v-3.3A7 7 0 0 0 12 2z"/><path class="slash" d="M4 20L20 4"/></svg>
     <span class="badge" id="thinkBadge"></span>
@@ -507,6 +526,16 @@ input[type=range]{padding:0; height:32px; accent-color:var(--amber); background:
     <label>モデル(このキャラ専用)</label>
     <div id="ceModelList"></div>
     <p class="hint">接続先は⚙グローバル設定に登録したものから選ぶ。シスプロを紐づけておくと、チャット画面でモデルを切り替えたときに一緒に入れ替わる。</p>
+    <label>画像生成</label>
+    <select id="ceGenModel"></select>
+    <input id="ceGenCustom" placeholder="モデル名を直接入れる(例: google/gemini-3.1-flash-image)" autocomplete="off" style="display:none;margin-top:8px">
+    <div id="ceGenMore" style="display:none">
+      <label>画像生成の接続先</label>
+      <select id="ceGenEp"></select>
+      <label>画風・見た目のメモ(任意)</label>
+      <textarea id="ceGenStyle" rows="3" placeholder="毎回の画像に添える指定。例: 柔らかい水彩、淡い色。自分を描くときは銀髪の三つ編み、黒いメイド服"></textarea>
+    </div>
+    <p class="hint">オンにすると、キャラが返答の中に [[画像: 描く内容]] と書いたところへ画像が生成されて入る。Gemini(Nano Banana)は無料枠がなく、1枚ごとに料金がかかる。接続先はGoogleかOpenRouterかOpenAI。</p>
     <label>思考(thinking / reasoning)</label>
     <div class="seg" id="ceThinkSeg">
       <button data-v="">全体設定</button>
@@ -863,6 +892,44 @@ async function hydrateImgs(root) {
   }
 }
 
+/* 発言に付いた添付画像のID。複数枚は m.imgs(配列)、
+   1枚しか送れなかった頃のデータは m.img(文字列)に入っている。
+   古い方は書き換えずに読み分ける(全セッションを書き直す移行は危ないので避けた)。 */
+function msgImgs(m) {
+  if (Array.isArray(m.imgs)) return m.imgs.filter(Boolean);
+  return m.img ? [m.img] : [];
+}
+/* キャラが描いた画像は本文中の印として持つ。
+   生成前: [[画像: 描く内容]]  成功: [[画像: 描く内容|img_xxxx]]  失敗: [[画像: 描く内容|×]]
+   本文に埋めておくと、再生成の候補(alts)を切り替えたときも画像が一緒に付いてくる。 */
+const GEN_RE = /\[\[\s*画像\s*[:：]\s*([^\]|]*?)\s*(?:\|\s*(img_[\w-]+|×))?\s*\]\]/g;
+function genImgIds(text) {
+  const out = [];
+  String(text || '').replace(GEN_RE, (_, p, ref) => { if (ref && ref !== '×') out.push(ref); return ''; });
+  return out;
+}
+/* 発言が抱えている画像IDを全部。削除のときに使う */
+function msgAllImgIds(m) {
+  const ids = msgImgs(m).concat(genImgIds(m.content));
+  (m.alts || []).forEach(a => { ids.push(...genImgIds(a)); });
+  return Array.from(new Set(ids));
+}
+/* 画像生成モデルの候補。Gemini APIのモデル一覧(2026年12月時点)から。
+   OpenRouterやOpenAIのモデルは名前が違うので「その他」で直接入れる */
+const GEN_MODELS = [
+  { v: 'gemini-3.1-flash-image', t: 'Nano Banana 2 (gemini-3.1-flash-image)' },
+  { v: 'gemini-3.1-flash-lite-image', t: 'Nano Banana 2 Lite (安め・速い)' },
+  { v: 'gemini-nano-banana-2.1', t: 'Nano Banana 2.1 (いちばん新しい)' },
+  { v: 'gemini-3-pro-image', t: 'Nano Banana Pro (高品質・高い)' }
+];
+const GEN_MAX = 2;   // 1回の返答で描く上限。料金と待ち時間がかさむので絞る
+const genOn = (c) => !!(c && c.imgGen && c.imgGen.model);
+/* API送信用: 画像IDはLLMには意味がないので、描いた内容だけの印に戻す */
+function stripGenRefs(s) {
+  return String(s || '').replace(GEN_RE, (_, p, ref) =>
+    '[[画像: ' + p + ']]' + (ref === '×' ? '(描けなかった)' : ''));
+}
+
 const DEF_SETTINGS = {
   provider: 'anthropic',
   anthropic: { apiKey: '', model: 'claude-sonnet-4-20250514' },
@@ -1004,7 +1071,9 @@ let ceModelOpen = -1;  // 展開中の枠
 let ceImg = '';        // 編集中の下書き(Base64)。保存確定時にだけIndexedDBへ書く
 let ceImgId = '';      // 編集対象キャラが元々持っていた画像ID
 let ceImgDirty = false;
-let pendingImg = '';
+let pendingImgs = [];  // 添付待ちの画像(Base64)。送信を確定した瞬間にだけIndexedDBへ書く
+const MAX_ATTACH = 5;  // 1回の送信で添付できる枚数
+let ceGenSel = '';     // 編集中の画像生成モデル(プリセットの値 or 'custom')
 let sending = false;
 let editingRoomId = null;
 let reMemberSel = [];
@@ -1110,18 +1179,34 @@ function renderMarkdown(raw) {
   }
   return html.replace(/(<br>)+$/, '');
 }
-function formatRP(s) {
+/* 本文中の [[画像: …]] を画像(または状態の一言)に差し替えてからMarkdownにする。
+   live=生成中の吹き出し。まだIDが付いていない印は「描いてる」扱いにする */
+function renderWithGen(s, live) {
+  const gens = [];
+  const src = s.replace(GEN_RE, (_, p, ref) => {
+    gens.push({ p: p, ref: ref || '' });
+    return '\x00G' + (gens.length - 1) + '\x00';
+  });
+  if (!gens.length) return renderMarkdown(s);
+  return renderMarkdown(src).replace(/\x00G(\d+)\x00/g, (_, i) => {
+    const g = gens[+i];
+    if (g.ref && g.ref !== '×') return imgPlaceholder(g.ref, 'chat-img gen');
+    const note = g.ref === '×' ? '画像を描けなかった' : (live ? '画像を描いてる…' : '画像は描かれなかった');
+    return '<span class="gen-note">(' + note + ')</span>';
+  });
+}
+function formatRP(s, live) {
   const re = /<(think|thinking|thought)>([\s\S]*?)(?:<\/\1>|$)/gi;
   let out = '', last = 0, m;
   while ((m = re.exec(s)) !== null) {
-    out += renderMarkdown(s.slice(last, m.index).replace(/\n+$/, ''));
+    out += renderWithGen(s.slice(last, m.index).replace(/\n+$/, ''), live);
     const closed = m[0].toLowerCase().endsWith('</' + m[1].toLowerCase() + '>');
     out += '<details class="think"><summary>' + (closed ? '思考ログ' : '考え中…') + '</summary>' +
       '<div class="thinkBody">' + fmtBody(m[2].trim()) + '</div></details>';
     last = re.lastIndex;
     while (s[last] === '\n') last++;
   }
-  out += renderMarkdown(s.slice(last));
+  out += renderWithGen(s.slice(last), live);
   return out;
 }
 function timeStr(t) {
@@ -1251,7 +1336,9 @@ function renderChatBody() {
   }
   let html = '';
   sess.messages.forEach((m, i) => {
-    const imgHtml = m.img ? imgPlaceholder(m.img, 'chat-img') : '';
+    const ids = msgImgs(m);
+    const imgHtml = ids.length === 1 ? imgPlaceholder(ids[0], 'chat-img')
+      : ids.length ? '<div class="chat-imgs">' + ids.map(v => imgPlaceholder(v, 'chat-img')).join('') + '</div>' : '';
     if (m.role === 'assistant') {
       const spk = (m.charId ? chars.find(x => x.id === m.charId) : null) || c || { name: '?', color: '#9a90a4' };
       let act = '';
@@ -1292,6 +1379,8 @@ function renderChatBody() {
     el.addEventListener('click', (e) => {
       // 思考ログの開閉はシートを出さない(summaryのタップが親まで伝わるため)
       if (e.target.closest('details.think')) return;
+      // 画像のタップは拡大表示。シートは出さない
+      if (e.target.matches('img.chat-img')) { openImgView(e.target.src); return; }
       openSheet(parseInt(el.dataset.i, 10));
     });
   });
@@ -1305,7 +1394,7 @@ function renderChatBody() {
       const lm = s2.messages[li];
       if (lm.role !== 'assistant') return;
       if (ch.dataset.act === 'copy') {
-        if (navigator.clipboard) navigator.clipboard.writeText(lm.content).then(() => toast('コピーした'));
+        if (navigator.clipboard) navigator.clipboard.writeText(stripGenRefs(lm.content)).then(() => toast('コピーした'));
         else toast('この環境ではコピーできない');
       } else if (ch.dataset.act === 'regen' && li > 0) {
         const prevAlts = (lm.alts || [lm.content]).slice();
@@ -1354,7 +1443,7 @@ function appendStreamBubble(spk) {
   scrollBottom();
   const txt = wrap.querySelector('.txt');
   return {
-    update(s) { txt.innerHTML = formatRP(s); },
+    update(s) { txt.innerHTML = formatRP(s, true); hydrateImgs(txt); },
     remove() { wrap.remove(); }
   };
 }
@@ -1508,7 +1597,7 @@ function renderSessList() {
     row.querySelector('.del').addEventListener('click', async (e) => {
       e.stopPropagation();
       if (!confirm('このセッションを削除する?')) return;
-      (s.messages || []).forEach(m => imgDelete(m.img));  // 抱えていた画像もIDBから落とす
+      (s.messages || []).forEach(m => msgAllImgIds(m).forEach(imgDelete));  // 抱えていた画像もIDBから落とす
       sessions = sessions.filter(x => x.id !== s.id);
       if (active.sessionId === s.id) {
         if (isRoom(s)) {
@@ -1613,6 +1702,15 @@ function openCharEdit(id) {
   renderShopSeg();
   ceThinkSel = c ? (c.thinkMode || '') : '';
   renderCeThinkSeg();
+  // 画像生成。古いキャラには imgGen が無い = オフ
+  const g = (c && c.imgGen) || {};
+  ceGenSel = !g.model ? '' : (GEN_MODELS.some(x => x.v === g.model) ? g.model : 'custom');
+  $('ceGenCustom').value = ceGenSel === 'custom' ? g.model : '';
+  $('ceGenStyle').value = g.style || '';
+  // 接続先の既定はGoogleの登録。無ければ使用中のモデル枠と同じ接続先
+  const gEp = (typeof g.epIdx === 'number') ? g.epIdx
+    : Math.max(0, endpoints.findIndex(e => /generativelanguage\.googleapis\.com/.test(e.baseUrl || '')));
+  renderCeGen(gEp);
   ceImgId = c ? (c.img || '') : '';
   ceImg = '';
   ceImgDirty = false;
@@ -1809,6 +1907,26 @@ function renderShopSeg() {
 document.querySelectorAll('#ceShopSeg button').forEach(b => {
   b.addEventListener('click', () => { ceShopSel = b.dataset.v || 'off'; renderShopSeg(); });
 });
+/* キャラ編集の画像生成欄 */
+function renderCeGen(epIdx) {
+  const sel = $('ceGenModel');
+  sel.innerHTML = '<option value="">使わない</option>' +
+    GEN_MODELS.map(x => '<option value="' + x.v + '">' + esc(x.t) + '</option>').join('') +
+    '<option value="custom">その他(モデル名を入れる)</option>';
+  sel.value = ceGenSel;
+  const ep = $('ceGenEp');
+  const keep = (typeof epIdx === 'number') ? epIdx : (parseInt(ep.value, 10) || 0);
+  ep.innerHTML = endpoints
+    .map((e, j) => '<option value="' + j + '">' + esc(e.name || ('登録' + (j + 1))) +
+      (e.baseUrl ? '' : '(未設定)') + '</option>').join('');
+  ep.value = String(keep);
+  $('ceGenCustom').style.display = ceGenSel === 'custom' ? '' : 'none';
+  $('ceGenMore').style.display = ceGenSel ? '' : 'none';
+}
+$('ceGenModel').addEventListener('change', () => {
+  ceGenSel = $('ceGenModel').value;
+  renderCeGen();
+});
 function renderCeThinkSeg() {
   document.querySelectorAll('#ceThinkSeg button').forEach(b => {
     b.classList.toggle('on', (b.dataset.v || '') === ceThinkSel);
@@ -1884,6 +2002,11 @@ $('ceSave').addEventListener('click', async () => {
     memoLevel: ceMemoSel,
     shopLevel: ceShopSel,
     thinkMode: ceThinkSel,
+    imgGen: {
+      model: ceGenSel === 'custom' ? $('ceGenCustom').value.trim() : ceGenSel,
+      epIdx: parseInt($('ceGenEp').value, 10) || 0,
+      style: $('ceGenStyle').value.trim()
+    },
     memory: $('ceMemory').value.trim(),
     img: imgRef
   };
@@ -1922,7 +2045,7 @@ $('ceDelete').addEventListener('click', async () => {
   // 消えるキャラ/セッションが抱えていた画像もIndexedDBから落とす
   imgDelete(c.img);
   sessions.filter(s => !isRoom(s) && s.charId === editingCharId)
-    .forEach(s => (s.messages || []).forEach(m => imgDelete(m.img)));
+    .forEach(s => (s.messages || []).forEach(m => msgAllImgIds(m).forEach(imgDelete)));
   chars = chars.filter(x => x.id !== editingCharId);
   sessions = sessions.filter(s => isRoom(s) || s.charId !== editingCharId);
   sessions.forEach(s => { if (isRoom(s)) s.charIds = s.charIds.filter(id => id !== editingCharId); });
@@ -2148,7 +2271,7 @@ function openSheet(idx) {
   const icBack = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3"/></svg>';
 
   add('コピー', icCopy, () => {
-    if (navigator.clipboard) navigator.clipboard.writeText(m.content).then(() => toast('コピーした'));
+    if (navigator.clipboard) navigator.clipboard.writeText(stripGenRefs(m.content)).then(() => toast('コピーした'));
     else toast('この環境ではコピーできない');
   });
   if (m.role === 'user') {
@@ -2161,7 +2284,8 @@ function openSheet(idx) {
   if (m.role === 'assistant' && idx === sess.messages.length - 1 && idx > 0) {
     const spk = m.charId ? chars.find(x => x.id === m.charId) : null;
     add('再生成(上書き)', icRegen, async () => {
-      sess.messages.splice(idx, 1);
+      const gone = sess.messages.splice(idx, 1);
+      gone.forEach(g => msgAllImgIds(g).forEach(imgDelete));   // 描いた画像も一緒に捨てる
       sess.updated = Date.now();
       await saveSessions(); renderChat();
       generateFor(spk);
@@ -2184,13 +2308,25 @@ function openSheet(idx) {
   add('ここから巻き戻し(この発言以降を削除)', icBack, async () => {
     const removed = sess.messages[idx];
     if (!confirm('この発言以降の' + (sess.messages.length - idx) + '件を削除して巻き戻す?')) return;
-    sess.messages.splice(idx);
+    const gone = sess.messages.splice(idx);
     sess.updated = Date.now();
-    await saveSessions(); renderChat(); renderHeader();
+    await saveSessions();
+    // 戻す発言の添付は入力欄に付け直す。それ以外の画像はIndexedDBから落とす
+    let backN = 0;
+    if (removed.role === 'user') {
+      const back = [];
+      for (const v of msgImgs(removed).slice(0, MAX_ATTACH)) {
+        try { const d = await imgLoad(v); if (d) back.push(d); } catch (e) { /* 読めない分は諦める */ }
+      }
+      if (back.length) { pendingImgs = back; renderAttach(); }
+      backN = back.length;
+    }
+    gone.forEach(g => msgAllImgIds(g).forEach(imgDelete));
+    renderChat(); renderHeader();
     if (removed.role === 'user') {
       $('input').value = removed.content;
       autosize();
-      toast('巻き戻した。発言は入力欄に戻してある');
+      toast('巻き戻した。発言' + (backN ? 'と画像' : '') + 'は入力欄に戻してある');
     } else {
       toast('巻き戻した');
     }
@@ -2285,7 +2421,7 @@ function autosize() {
 input.addEventListener('input', autosize);
 
 /* image attach */
-function shrinkPhoto(file, maxDim) {
+function shrinkPhoto(file, maxDim, quality) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -2298,7 +2434,7 @@ function shrinkPhoto(file, maxDim) {
         cv.width = w; cv.height = h;
         cv.getContext('2d').drawImage(img, 0, 0, w, h);
         URL.revokeObjectURL(url);
-        resolve(cv.toDataURL('image/jpeg', 0.8));
+        resolve(cv.toDataURL('image/jpeg', quality || 0.8));
       } catch (e) { URL.revokeObjectURL(url); reject(e); }
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('画像を読み込めなかった')); };
@@ -2306,29 +2442,49 @@ function shrinkPhoto(file, maxDim) {
   });
 }
 function renderAttach() {
-  if (pendingImg) {
-    $('attachPrev').src = pendingImg;
-    $('attachBar').classList.add('show');
-  } else {
-    $('attachBar').classList.remove('show');
-  }
+  const box = $('attachThumbs');
+  box.innerHTML = pendingImgs.map((d, i) =>
+    '<div class="att"><img src="' + d + '" alt=""><button data-i="' + i + '" aria-label="外す">×</button></div>').join('');
+  box.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
+    pendingImgs.splice(parseInt(b.dataset.i, 10), 1);
+    renderAttach();
+  }));
+  $('attachCount').textContent = pendingImgs.length + '/' + MAX_ATTACH;
+  $('attachBar').classList.toggle('show', pendingImgs.length > 0);
 }
 $('btnAttach').addEventListener('click', () => {
   if (busy) return;
+  if (pendingImgs.length >= MAX_ATTACH) { toast('添付は' + MAX_ATTACH + '枚まで'); return; }
   $('attachFile').click();
 });
 $('attachFile').addEventListener('change', async (e) => {
-  const f = e.target.files && e.target.files[0];
+  const files = Array.from(e.target.files || []);
   e.target.value = '';
-  if (!f) return;
-  try {
-    pendingImg = await shrinkPhoto(f, 1024);
-    renderAttach();
-  } catch (err) {
-    toast('画像の読み込みに失敗: ' + (err && err.message ? err.message : ''));
+  if (!files.length) return;
+  const room = MAX_ATTACH - pendingImgs.length;
+  if (files.length > room) toast('添付は' + MAX_ATTACH + '枚まで。先頭の' + room + '枚だけ付けた');
+  // 端末の容量を食わないよう、1枚ずつ長辺1024pxのJPEGに縮めてから持つ
+  for (const f of files.slice(0, room)) {
+    try {
+      pendingImgs.push(await shrinkPhoto(f, 1024));
+    } catch (err) {
+      toast('画像の読み込みに失敗: ' + (err && err.message ? err.message : ''));
+    }
   }
+  renderAttach();
 });
-$('attachDel').addEventListener('click', () => { pendingImg = ''; renderAttach(); });
+$('attachDel').addEventListener('click', () => { pendingImgs = []; renderAttach(); });
+
+/* 画像の拡大表示。iPhoneは長押しで「写真に保存」が出る */
+function openImgView(src) {
+  if (!src) return;
+  $('imgView').querySelector('img').src = src;
+  $('imgView').classList.add('show');
+}
+$('imgView').addEventListener('click', () => {
+  $('imgView').classList.remove('show');
+  $('imgView').querySelector('img').removeAttribute('src');
+});
 
 $('btnSend').addEventListener('click', () => {
   if (busy) { if (abortCtl) abortCtl.abort(); return; }
@@ -2338,17 +2494,18 @@ $('btnSend').addEventListener('click', () => {
 async function sendMessage() {
   if (sending) return;
   const text = input.value.trim();
-  if (!text && !pendingImg) return;
+  if (!text && !pendingImgs.length) return;
   const room = activeRoom();
   if (!room && !activeChar()) { toast('先にキャラを作って'); renderChat(); return; }
   if (!room && !currentKey()) { toast('設定でAPIキーを入れて'); openSettings(); return; }
   // 添付画像はここで初めてIndexedDBへ書く。書き込み中の二重送信を止める
-  let imgRef = '';
-  if (pendingImg) {
+  const imgRefs = [];
+  if (pendingImgs.length) {
     sending = true;
     try {
-      imgRef = await imgSave(pendingImg);
+      for (const d of pendingImgs) imgRefs.push(await imgSave(d));
     } catch (e) {
+      imgRefs.forEach(imgDelete);   // 途中まで書けた分は行き場がないので落とす
       toast('画像の保存に失敗: ' + (e && e.message ? e.message : ''));
       return;
     } finally { sending = false; }
@@ -2356,12 +2513,12 @@ async function sendMessage() {
   let sess = activeSession();
   if (!sess) sess = await newSession(active.charId);
   const m = { role: 'user', content: text, time: Date.now() };
-  if (imgRef) m.img = imgRef;
+  if (imgRefs.length) m.imgs = imgRefs;
   sess.messages.push(m);
   sess.updated = Date.now();
   await saveSessions();
   input.value = ''; autosize();
-  pendingImg = ''; renderAttach();
+  pendingImgs = []; renderAttach();
   renderChat();
   if (room) roomRound(); else generate();
 }
@@ -2406,6 +2563,11 @@ async function generateFor(spk, prevAlts) {
       scrollBottom();
     }, c, room);
     if (!acc.trim()) throw new Error('空の応答が返ってきた(モデル名や設定を確認)');
+    // 本文に [[画像: …]] があれば、ここで1枚ずつ描いて本文の印に画像IDを書き込む。
+    // 途中で止められても、描けた分までは acc に入っているのでそのまま保存される
+    if (genOn(c)) {
+      await drawGenImages(acc, c, (t) => { acc = t; bubble.update(acc); scrollBottom(); });
+    }
     await commit(acc);
     if (!stripThink(acc).trim()) toast('思考だけで本文が出なかった(モデルの空振り)。再生成すれば大抵出る');
   } catch (err) {
@@ -2539,6 +2701,14 @@ function buildSystem(cArg, room) {
   s += buildTodoBlock(c.todoLevel || 'none');
   s += buildMemoBlock(c.memoLevel || 'off');
   s += buildShopBlock(c.shopLevel || 'off');
+  if (genOn(c)) {
+    s += '\n\n# 画像を描く\nあなたは画像を生成できる。ユーザーに頼まれたときや、絵を見せるのが自然な場面では、' +
+      '返答の本文に [[画像: 描く内容]] と書くと、その位置に画像が生成されて表示される。\n' +
+      '- 描く内容は画像生成AIへの指示として具体的に書く(被写体、構図、画風、色、雰囲気)\n' +
+      '- 1回の返答で描くのは' + GEN_MAX + '枚まで。頼まれていないのに毎回は描かない\n' +
+      '- 印は本文に書く。思考の中に書いても描かれない\n' +
+      '- 履歴にある [[画像: …]] は過去に描いた絵。「(描けなかった)」が付いたものは生成に失敗している';
+  }
   if (room) {
     const names = roomMembers(room).map(m => m.name);
     s += '\n\n# グループ会話モード\nこれはユーザーと複数キャラクターのグループチャット。参加者: ユーザー、' +
@@ -2557,23 +2727,43 @@ function stripThink(s) {
   // <think>系ブロックをAPI送信用履歴から除去(表示には影響しない)
   return s.replace(/<(think|thinking|thought)>[\s\S]*?(?:<\/\1>|$)/gi, '').replace(/^\n+/, '');
 }
-/* 画像は直近2枚だけ実画像として送り、古い画像はテキスト表記に置換(トークン節約) */
-function recentImgSet(sess) {
-  const idx = [];
-  sess.messages.forEach((m, i) => { if (m.img) idx.push(i); });
-  return new Set(idx.slice(-2));
+/* 画像は新しい方から IMG_KEEP 枚だけ実画像として送り、古い画像はテキスト表記に置換(トークン節約)。
+   1回に5枚送れるので、最新の発言の分は丸ごと見えるように添付の上限と揃えてある。
+   返すのは「発言の添字 → 実画像で送る枚数」 */
+const IMG_KEEP = MAX_ATTACH;
+function keptImgCounts(sess) {
+  const keep = new Map();
+  let left = IMG_KEEP;
+  for (let i = sess.messages.length - 1; i >= 0 && left > 0; i--) {
+    const n = msgImgs(sess.messages[i]).length;
+    if (!n) continue;
+    const k = Math.min(n, left);
+    keep.set(i, k);
+    left -= k;
+  }
+  return keep;
+}
+/* 添付画像を履歴の1件(o)に載せる。送らない分は枚数だけ本文の頭に書く */
+function attachHistImgs(o, m, i, keep) {
+  const ids = msgImgs(m);
+  if (!ids.length) return;
+  const k = keep.get(i) || 0;
+  if (k) o.imgs = ids.slice(ids.length - k);
+  const drop = ids.length - k;
+  if (!drop) return;
+  const note = !k
+    ? (ids.length === 1 ? '[画像を送った]' : '[画像を' + ids.length + '枚送った]')
+    : '[ほかに画像' + drop + '枚]';
+  o.content = (note + ' ' + o.content).trim();
 }
 function buildHistory(sess) {
-  const keep = recentImgSet(sess);
+  const keep = keptImgCounts(sess);
   let msgs = sess.messages.map((m, i) => {
     const o = {
       role: m.role,
-      content: m.role === 'assistant' ? stripThink(m.content) : m.content
+      content: m.role === 'assistant' ? stripGenRefs(stripThink(m.content)) : m.content
     };
-    if (m.img) {
-      if (keep.has(i)) o.imgs = [m.img];
-      else o.content = ('[画像を送った] ' + o.content).trim();
-    }
+    attachHistImgs(o, m, i, keep);
     return o;
   }).filter(m => m.content.trim() || (m.imgs && m.imgs.length));
   const lim = settings.historyLimit | 0;
@@ -2582,10 +2772,10 @@ function buildHistory(sess) {
 }
 /* ルーム用: 生成キャラ本人の発言=assistant、他は「名前: 」付きでuser側に寄せる */
 function buildRoomHistory(sess, me) {
-  const keep = recentImgSet(sess);
+  const keep = keptImgCounts(sess);
   let msgs = sess.messages.map((m, i) => {
     const mine = m.role === 'assistant' && m.charId === me.id;
-    let text = m.role === 'assistant' ? stripThink(m.content) : m.content;
+    let text = m.role === 'assistant' ? stripGenRefs(stripThink(m.content)) : m.content;
     if (!mine) {
       const nm = m.role === 'user'
         ? 'ユーザー'
@@ -2593,10 +2783,7 @@ function buildRoomHistory(sess, me) {
       text = nm + ': ' + text;
     }
     const o = { role: mine ? 'assistant' : 'user', content: text };
-    if (m.img) {
-      if (keep.has(i)) o.imgs = [m.img];
-      else o.content = ('[画像を送った] ' + o.content).trim();
-    }
+    attachHistImgs(o, m, i, keep);
     return o;
   }).filter(m => m.content.trim() || (m.imgs && m.imgs.length));
   const lim = settings.historyLimit | 0;
@@ -2784,6 +2971,123 @@ async function callAPI(messages, onDelta, cArg, room) {
   }
 }
 
+/* ---------------- 画像生成 ----------------
+   キャラが本文に書いた [[画像: 描く内容]] を拾い、キャラ設定の画像モデルで描く。
+   関数呼び出し(tool use)にしなかったのは、接続先ごとに形式が違ううえ
+   ストリーミング中の組み立てが要るため。印なら思考タグと同じく本文の文字列で済み、
+   Anthropic/OpenRouter/Googleどの会話モデルでも同じように動く。 */
+async function drawGenImages(text, c, onStep) {
+  // 思考ブロックの中に書かれた印は描かない
+  const thinks = [];
+  const tre = /<(think|thinking|thought)>[\s\S]*?(?:<\/\1>|$)/gi;
+  let t;
+  while ((t = tre.exec(text)) !== null) thinks.push([t.index, t.index + t[0].length]);
+  const re = new RegExp(GEN_RE.source, 'g');
+  const marks = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[2] || !m[1].trim()) continue;                     // 描き済み・中身なし
+    if (thinks.some(r => m.index >= r[0] && m.index < r[1])) continue;
+    marks.push({ at: m.index, len: m[0].length, p: m[1].trim(), ref: '' });
+  }
+  if (!marks.length) return;
+  const build = () => {
+    let out = text;
+    for (let i = marks.length - 1; i >= 0; i--) {
+      const k = marks[i];
+      if (!k.ref) continue;
+      out = out.slice(0, k.at) + '[[画像: ' + k.p + '|' + k.ref + ']]' + out.slice(k.at + k.len);
+    }
+    return out;
+  };
+  for (let i = 0; i < marks.length && i < GEN_MAX; i++) {
+    try {
+      const data = await generateImage(marks[i].p, c);
+      marks[i].ref = await imgSave(data);
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      marks[i].ref = '×';
+      toast('画像生成エラー: ' + (e && e.message ? e.message : String(e)));
+    }
+    onStep(build());
+  }
+}
+/* 描いた画像は大きいPNGで返ってくることが多いので、長辺1280pxのJPEGにして容量を抑える */
+async function shrinkDataUrl(url) {
+  const blob = await (await fetch(url)).blob();
+  try { return await shrinkPhoto(blob, 1280, 0.9); } catch (e) { return url; }
+}
+async function generateImage(prompt, c) {
+  const g = c.imgGen || {};
+  const ep = endpoints[g.epIdx | 0] || {};
+  if (!ep.apiKey) throw new Error('画像生成の接続先にAPIキーがない');
+  const url = ep.baseUrl || '';
+  const model = String(g.model || '').replace(/^models\//, '');
+  const full = g.style ? prompt + '\n\n' + g.style : prompt;
+  const signal = abortCtl ? abortCtl.signal : undefined;
+  if (isAnthropicUrl(url)) throw new Error('Anthropicの接続先では画像を描けない。GoogleかOpenRouterを選んで');
+
+  if (/generativelanguage\.googleapis\.com/.test(url)) {
+    // 会話用にOpenAI互換のURL(…/v1beta/openai)を登録していても、画像はネイティブのgenerateContentで呼ぶ
+    let root = url.replace(/\/+$/, '').replace(/\/openai$/, '');
+    if (!/\/v1(beta)?$/.test(root)) root = 'https://generativelanguage.googleapis.com/v1beta';
+    const res = await fetch(root + '/models/' + model + ':generateContent', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': ep.apiKey },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: full }] }],
+        generationConfig: { responseModalities: ['TEXT', 'IMAGE'] }
+      }),
+      signal: signal
+    });
+    if (!res.ok) throw await apiError(res);
+    const j = await res.json();
+    const cand = (j.candidates || [])[0];
+    const parts = (cand && cand.content && cand.content.parts) || [];
+    const part = parts.find(x => x.inlineData || x.inline_data);
+    if (!part) {
+      const why = (j.promptFeedback && j.promptFeedback.blockReason) || (cand && cand.finishReason) || '';
+      throw new Error('画像が返ってこなかった' + (why ? '(' + why + ')' : ''));
+    }
+    const d = part.inlineData || part.inline_data;
+    return shrinkDataUrl('data:' + (d.mimeType || d.mime_type || 'image/png') + ';base64,' + d.data);
+  }
+
+  const base = (url || 'https://api.openai.com/v1').replace(/\/+$/, '');
+  if (/openrouter\.ai/.test(base)) {
+    // OpenRouterは画像もchat/completionsで、modalitiesに image を入れると message.images に返る
+    const res = await fetch(base + '/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + ep.apiKey },
+      body: JSON.stringify({ model: model, messages: [{ role: 'user', content: full }], modalities: ['image', 'text'] }),
+      signal: signal
+    });
+    if (!res.ok) throw await apiError(res);
+    const j = await res.json();
+    const msg = j.choices && j.choices[0] && j.choices[0].message;
+    const im = msg && msg.images && msg.images[0];
+    const u = im && im.image_url && im.image_url.url;
+    if (!u) throw new Error('画像が返ってこなかった(画像を出せるモデルか確認)');
+    return shrinkDataUrl(u);
+  }
+
+  // それ以外はOpenAIの画像API形式
+  const body = { model: model, prompt: full, n: 1, size: '1024x1024' };
+  if (/^dall-e/.test(model)) body.response_format = 'b64_json';
+  const res = await fetch(base + '/images/generations', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'authorization': 'Bearer ' + ep.apiKey },
+    body: JSON.stringify(body),
+    signal: signal
+  });
+  if (!res.ok) throw await apiError(res);
+  const j = await res.json();
+  const it = j.data && j.data[0];
+  if (it && it.b64_json) return shrinkDataUrl('data:image/png;base64,' + it.b64_json);
+  if (it && it.url) return shrinkDataUrl(it.url);
+  throw new Error('画像が返ってこなかった');
+}
+
 /* one-shot (non-streaming) call with the character's resolved API */
 async function oneShot(promptText, maxTok) {
   const api = resolveApi();
@@ -2816,6 +3120,22 @@ async function oneShot(promptText, maxTok) {
 }
 
 /* ---------------- backup ---------------- */
+/* 添付画像(img/imgs)はBase64に戻して埋め込む。
+   キャラが描いた画像は本文中にIDで入っているので、IDはそのままに実データを genImgs に添える。
+   インポート側は同じIDでIndexedDBへ戻すだけで済む */
+async function exportMsg(m) {
+  const ids = msgAllImgIds(m).filter(v => !msgImgs(m).includes(v));
+  const hasAtt = m.img || Array.isArray(m.imgs);
+  if (!hasAtt && !ids.length) return m;
+  const o = Object.assign({}, m);
+  if (m.img) o.img = await imgLoad(m.img);
+  if (Array.isArray(m.imgs)) o.imgs = await Promise.all(m.imgs.map(imgLoad));
+  if (ids.length) {
+    o.genImgs = {};
+    for (const id of ids) { const d = await imgLoad(id); if (d) o.genImgs[id] = d; }
+  }
+  return o;
+}
 $('btnExport').addEventListener('click', async () => {
   const d = new Date();
   const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
@@ -2826,8 +3146,7 @@ $('btnExport').addEventListener('click', async () => {
       c.img ? Object.assign({}, c, { img: await imgLoad(c.img) }) : c));
     sessionsOut = await Promise.all(sessions.map(async s =>
       Object.assign({}, s, {
-        messages: await Promise.all((s.messages || []).map(async m =>
-          m.img ? Object.assign({}, m, { img: await imgLoad(m.img) }) : m))
+        messages: await Promise.all((s.messages || []).map(exportMsg))
       })));
   } catch (e) {
     toast('エクスポート失敗: 画像の読み出しでエラー');
@@ -2884,6 +3203,18 @@ $('impFile').addEventListener('change', (e) => {
       for (const s of d.sessions) {
         for (const m of (s.messages || [])) {
           if (isImgData(m.img)) m.img = await imgSave(m.img);
+          if (Array.isArray(m.imgs)) {
+            for (let k = 0; k < m.imgs.length; k++) {
+              if (isImgData(m.imgs[k])) m.imgs[k] = await imgSave(m.imgs[k]);
+            }
+          }
+          // 描いた画像は本文中のIDと同じIDで戻す
+          if (m.genImgs) {
+            for (const id of Object.keys(m.genImgs)) {
+              if (isImgId(id) && isImgData(m.genImgs[id])) await IDB.put({ id: id, data: m.genImgs[id], created: Date.now() });
+            }
+            delete m.genImgs;
+          }
         }
       }
       // セッションはIndexedDBへ。今入っているものを一度捨ててから入れ直す

@@ -110,7 +110,12 @@ localStorageの5MB上限を避けるため、**画像の実体はIndexedDBにあ
 
 - 書き込み: `imgSave(base64)` → ID。**保存を確定する瞬間にだけ呼ぶ**（編集中断時に行き場のない画像を残さないため）。編集中のドラフトはBase64のままメモリに持つ
 - 読み出し: 描画時は`imgPlaceholder(v, cls)`が`<img data-img="ID">`を吐き、あとから`hydrateImgs(root)`が`src`を差し込む
-- 削除: キャラ削除・セッション削除時に`imgDelete()`を呼ぶ
+- 削除: キャラ削除・セッション削除時に`imgDelete()`を呼ぶ。発言が抱える画像IDは`msgAllImgIds(m)`で全部取れる
+
+発言の画像は2種類ある。
+
+- **添付**（ユーザーが送った画像）: 新しい発言は`m.imgs`（IDの配列、最大`MAX_ATTACH`=5枚）。1枚しか送れなかった頃の発言は`m.img`（文字列）のまま。**書き換えずに`msgImgs(m)`で読み分ける**ので、添付を読むときは必ずこれを通す
+- **キャラが描いた画像**: 本文中の印として持つ。`[[画像: 描く内容]]`（生成前）→`[[画像: 描く内容|img_xxxx]]`（成功）/`[[画像: 描く内容|×]]`（失敗）。本文に埋めてあるので`alts`を切り替えても画像が付いてくる。表示は`renderWithGen()`、API送信前に`stripGenRefs()`でIDを落とす
 
 **API送信経路に注意。** `buildHistory` / `buildRoomHistory` は`o.imgs`にIDを入れたまま返し、送信直前に`resolveHistImgs()`が実データへ解決する。この2関数を非同期にしていないのは、`renderHeaderBody`がトークン数の概算に同期で呼んでいるため。**`resolveHistImgs`を通し忘れるとLLMに`"img_xxxx"`という文字列が渡り、エラーが出ないまま画像だけ認識されない状態になる。**
 
@@ -149,7 +154,7 @@ localStorageの5MB上限を避けるため、**画像の実体はIndexedDBにあ
 - `prompt`: 使用中タブの本文の写し。履歴とエクスポートの互換のために残している
 - `promptHist`: 過去の版。`{t, p, tab}`。`tab`が無い古い版はタブ1のものとして扱う
 
-枠以外にキャラが持つのは、会話の中身を決める値だけ: `memory`（記憶）、`todoLevel`・`memoLevel`・`shopLevel`（注入の段階）、`thinkMode`（思考の上書き。空なら全体設定に従う）。
+枠以外にキャラが持つのは、会話の中身を決める値だけ: `memory`（記憶）、`todoLevel`・`memoLevel`・`shopLevel`（注入の段階）、`thinkMode`（思考の上書き。空なら全体設定に従う）、`imgGen`（画像生成。`{model, epIdx, style}`。**無い・`model`が空ならオフ**）。
 
 セッション側は`name`が**任意**。無ければ`sessionTitle()`が最初の発言から作る。**古いデータには無いので、必ず「無い場合」を書くこと。**
 
@@ -164,7 +169,7 @@ localStorageの5MB上限を避けるため、**画像の実体はIndexedDBにあ
 
 **起動処理の順番に注意。** `init()`は`loadSessions()`→`migrateImages()`の順で、`migrateImages()`は`sessions`を触るので先に読めていないと実行しない（中途半端に画像だけIDへ変換して保存されないのを防ぐ）。
 
-エクスポート/インポート（`btnExport`/`btnImport`）は**Base64を直接埋め込む従来形式**を保つ。エクスポート時にIDから実データを引き、インポート時にIDへ戻す。新しいキーを足したらここにも追加すること。
+エクスポート/インポート（`btnExport`/`btnImport`）は**Base64を直接埋め込む従来形式**を保つ。エクスポート時にIDから実データを引き、インポート時にIDへ戻す。新しいキーを足したらここにも追加すること。添付の`m.imgs`は配列のままBase64に、キャラが描いた画像は本文のIDを変えずに`m.genImgs`（`{ID: Base64}`）へ同梱し、インポート時に同じIDでIndexedDBへ戻す。
 
 ### 生成中の状態
 
@@ -178,6 +183,8 @@ localStorageの5MB上限を避けるため、**画像の実体はIndexedDBにあ
 | `roomStop` | ルームの巡回を途中で止めるフラグ。停止ボタン→`abort()`→`generateFor()`が`AbortError`を捕まえたところで立つ。`roomRound()`のループが次の番で見る |
 
 **思考（thinking）は`<think>…</think>`というテキストとして本文に埋め込まれる。** APIの思考deltaを`thinkWrapper(onDelta)`という小さな状態機械がタグで包み、既存の折りたたみUIにそのまま流し込む形。だから思考の扱いは表示側と送信側で別々になっていて、**表示には残り、`stripThink()`を通した履歴だけがAPIへ行く。**
+
+**画像生成も本文の印で動く。** キャラの`imgGen`が有効なら`buildSystem`が「`[[画像: …]]`と書けば描ける」と教え、ストリーミングが終わったあと`generateFor()`が`drawGenImages()`で印を拾って1枚ずつ`generateImage()`を呼ぶ（1返答`GEN_MAX`=2枚まで、思考ブロック内の印は無視）。tool useにしなかったのは接続先ごとに形式が違うため。`generateImage()`は接続先のURLで分岐する: Google→ネイティブの`generateContent`（OpenAI互換URLを登録していても`/openai`を落として呼ぶ）、OpenRouter→`chat/completions`に`modalities`、それ以外→OpenAIの`/images/generations`。返ってきた画像は長辺1280pxのJPEGに縮めてから`imgSave`する。
 
 ストリーミングを使わない一発ものは`oneShot(promptText, maxTok)`。「記憶」の要約（`btnMemSum`）と買い物リストの抽出（`extractShopping`）がこれを使う。
 
@@ -213,7 +220,8 @@ localStorageの5MB上限を避けるため、**画像の実体はIndexedDBにあ
 履歴は`buildHistory(sess)`が作り、送信量を抑える規則が3つ入っている:
 
 - `stripThink()`で`<think>`ブロックを落とす（表示からは消えない）
-- 画像は**直近2枚だけ実体を送り**、それより古いものは`[画像を送った]`というテキストに置き換える
+- 添付画像は**新しい方から`IMG_KEEP`（=5）枚だけ実体を送り**、それより古いものは`[画像を送った]`などのテキストに置き換える（`keptImgCounts` / `attachHistImgs`）
+- キャラが描いた画像は実体を送らない。`[[画像: 描く内容]]`という印だけが残る
 - `settings.historyLimit`が正なら直近n往復に切る
 
 ### ルーム（複数キャラ）
